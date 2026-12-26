@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数字合并小球</title>
+    <style>
+        * { margin: 0; padding: 0; }
+        body {
+            background: #1a1a2e;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: Arial, sans-serif;
+        }
+        canvas {
+            border: 2px solid #444;
+            border-radius: 8px;
+            background: #0f0f23;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="400" height="600"></canvas>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    const balls = [];
+    const particles = [];
+    let currentBall = null;
+    let score = 0;
+    let maxNumber = 2;
+    let gameOver = false;
+    let gameStarted = false; // 新增：游戏是否开始
+    let highScore = localStorage.getItem('numberMergeHighScore') || 0; // 新增：最高分
+
+    const BALL_RADIUS = 20;
+    const GRAVITY = 0.3;
+    const SPAWN_Y = 50;
+    const GAME_OVER_Y = 100;
+
+    const COLORS = {
+        2: '#4CAF50', 4: '#2196F3', 8: '#FF9800', 16: '#F44336',
+        32: '#9C27B0', 64: '#00BCD4', 128: '#FFEB3B', 256: '#FF5722',
+        512: '#607D8B', 1024: '#E91E63'
+    };
+
+    function getColor(number) {
+        return COLORS[number] || '#fff';
+    }
+
+    // ===== 音效系统 =====
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playMergeSound(number) {
+        const oscillator = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        
+        oscillator.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        
+        oscillator.frequency.value = 200 + Math.log2(number) * 100;
+        oscillator.type = 'sine';
+        
+        gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+        
+        oscillator.start(audioCtx.currentTime);
+        oscillator.stop(audioCtx.currentTime + 0.3);
+    }
+
+    function playBounceSound() {
+        const oscillator = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        
+        oscillator.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        
+        oscillator.frequency.value = 150;
+        oscillator.type = 'triangle';
+        
+        gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+        
+        oscillator.start(audioCtx.currentTime);
+        oscillator.stop(audioCtx.currentTime + 0.1);
+    }
+
+    // ===== 粒子特效系统 =====
+    function createParticles(x, y, color, count) {
+        for (let i = 0; i < count; i++) {
+            const angle = (Math.PI * 2 * i) / count;
+            const speed = 2 + Math.random() * 3;
+            particles.push({
+                x: x,
+                y: y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed,
+                radius: 3 + Math.random() * 3,
+                color: color,
+                life: 1.0,
+                decay: 0.02 + Math.random() * 0.02
+            });
+        }
+    }
+
+    function updateParticles() {
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.x += p.vx;
+            p.y += p.vy;
+            p.vy += 0.1;
+            p.life -= p.decay;
+            
+            if (p.life <= 0) {
+                particles.splice(i, 1);
+            }
+        }
+    }
+
+    function drawParticles() {
+        for (const p of particles) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.radius * p.life, 0, Math.PI * 2);
+            ctx.fillStyle = p.color;
+            ctx.globalAlpha = p.life;
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+            ctx.closePath();
+        }
+    }
+
+    // ===== 小球相关 =====
+    function createBall(x, y, number) {
+        return {
+            x: x || canvas.width / 2,
+            y: y || SPAWN_Y,
+            vx: 0,
+            vy: 0,
+            radius: BALL_RADIUS,
+            number: number || 2,
+            color: getColor(number || 2),
+            isFalling: false,
+            markedForDeletion: false
+        };
+    }
+
+    function spawnNextBall() {
+        if (!gameOver && gameStarted) {
+            currentBall = createBall();
+        }
+    }
+
+    function drawBall(ball) {
+        ctx.beginPath();
+        ctx.arc(ball.x + 2, ball.y + 2, ball.radius, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+        ctx.fill();
+        ctx.closePath();
+
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+        const gradient = ctx.createRadialGradient(
+            ball.x - 5, ball.y - 5, 2,
+            ball.x, ball.y, ball.radius
+        );
+        gradient.addColorStop(0, '#fff');
+        gradient.addColorStop(0.3, ball.color);
+        gradient.addColorStop(1, ball.color);
+        ctx.fillStyle = gradient;
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.closePath();
+
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 14px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ball.number, ball.x, ball.y);
+    }
+
+    // 新增：绘制开始界面
+    function drawStartScreen() {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 36px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('数字合并', canvas.width / 2, canvas.height / 2 - 80);
+        
+        ctx.font = '16px Arial';
+        ctx.fillText('移动鼠标控制落点', canvas.width / 2, canvas.height / 2 - 20);
+        ctx.fillText('点击鼠标放下小球', canvas.width / 2, canvas.height / 2 + 10);
+        ctx.fillText('相同数字碰撞合并翻倍', canvas.width / 2, canvas.height / 2 + 40);
+        
+        ctx.fillStyle = '#FFD700';
+        ctx.font = 'bold 20px Arial';
+        ctx.fillText('最高分: ' + highScore, canvas.width / 2, canvas.height / 2 + 90);
+        
+        ctx.fillStyle = '#4CAF50';
+        ctx.font = 'bold 24px Arial';
+        ctx.fillText('点击开始游戏', canvas.width / 2, canvas.height / 2 + 140);
+    }
+
+    function drawUI() {
+        ctx.fillStyle = '#fff';
+        ctx.font = '16px Arial';
+        ctx.textAlign = 'left';
+        ctx.fillText('分数: ' + score, 10, 25);
+        ctx.fillText('最大: ' + maxNumber, 10, 50);
+        ctx.fillText('最高分: ' + highScore, 10, 75); // 新增：显示最高分
+
+        if (gameOver) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 36px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('游戏结束!', canvas.width / 2, canvas.height / 2 - 50);
+            ctx.font = '18px Arial';
+            ctx.fillText('本局分数: ' + score, canvas.width / 2, canvas.height / 2);
+            
+            // 新增：显示是否打破最高分
+            if (score > highScore) {
+                ctx.fillStyle = '#FFD700';
+                ctx.font = 'bold 20px Arial';
+                ctx.fillText('新纪录！', canvas.width / 2, canvas.height / 2 + 35);
+            } else {
+                ctx.fillStyle = '#fff';
+                ctx.font = '18px Arial';
+                ctx.fillText('最高分: ' + highScore, canvas.width / 2, canvas.height / 2 + 35);
+            }
+            
+            ctx.fillStyle = '#4CAF50';
+            ctx.font = 'bold 20px Arial';
+            ctx.fillText('点击重新开始', canvas.width / 2, canvas.height / 2 + 80);
+        }
+    }
+
+    function checkCollision(a, b) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        return distance < a.radius + b.radius;
+    }
+
+    function resolveCollision(a, b) {
+        if (a.number === b.number) {
+            a.markedForDeletion = true;
+            b.markedForDeletion = true;
+
+            const newNumber = a.number * 2;
+            const mergedBall = createBall(
+                (a.x + b.x) / 2,
+                (a.y + b.y) / 2,
+                newNumber
+            );
+            mergedBall.vy = -3;
+            balls.push(mergedBall);
+
+            score += newNumber;
+            if (newNumber > maxNumber) {
+                maxNumber = newNumber;
+            }
+
+            playMergeSound(newNumber);
+            createParticles(mergedBall.x, mergedBall.y, mergedBall.color, 12);
+        } else {
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            const nx = dx / distance;
+            const ny = dy / distance;
+
+            const overlap = (a.radius + b.radius - distance) / 2;
+            a.x -= nx * overlap;
+            a.y -= ny * overlap;
+            b.x += nx * overlap;
+            b.y += ny * overlap;
+
+            const tempVx = a.vx;
+            const tempVy = a.vy;
+            a.vx = b.vx * 0.8;
+            a.vy = b.vy * 0.8;
+            b.vx = tempVx * 0.8;
+            b.vy = tempVy * 0.8;
+
+            playBounceSound();
+        }
+    }
+
+    canvas.addEventListener('mousemove', (e) => {
+        if (currentBall && !currentBall.isFalling && !gameOver && gameStarted) {
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            currentBall.x = Math.max(BALL_RADIUS, Math.min(canvas.width - BALL_RADIUS, mouseX));
+        }
+    });
+
+    canvas.addEventListener('click', () => {
+        // 新增：如果游戏未开始，点击开始
+        if (!gameStarted) {
+            gameStarted = true;
+            spawnNextBall();
+            return;
+        }
+
+        if (gameOver) {
+            // 更新最高分
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('numberMergeHighScore', highScore);
+            }
+            
+            balls.length = 0;
+            particles.length = 0;
+            score = 0;
+            maxNumber = 2;
+            gameOver = false;
+            spawnNextBall();
+            return;
+        }
+
+        if (currentBall && !currentBall.isFalling) {
+            currentBall.isFalling = true;
+            balls.push(currentBall);
+            currentBall = null;
+            setTimeout(spawnNextBall, 500);
+        }
+    });
+
+    function gameLoop() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // 新增：如果游戏未开始，显示开始界面
+        if (!gameStarted) {
+            drawStartScreen();
+            requestAnimationFrame(gameLoop);
+            return;
+        }
+        
+        drawUI();
+
+        if (!gameOver) {
+            for (let i = 0; i < balls.length; i++) {
+                const ball = balls[i];
+                ball.vy += GRAVITY;
+                ball.y += ball.vy;
+                ball.x += ball.vx;
+
+                if (ball.y + ball.radius > canvas.height) {
+                    ball.y = canvas.height - ball.radius;
+                    ball.vy = 0;
+                }
+
+                if (ball.x - ball.radius < 0) {
+                    ball.x = ball.radius;
+                    ball.vx = -ball.vx * 0.8;
+                } else if (ball.x + ball.radius > canvas.width) {
+                    ball.x = canvas.width - ball.radius;
+                    ball.vx = -ball.vx * 0.8;
+                }
+            }
+
+            for (let i = 0; i < balls.length; i++) {
+                for (let j = i + 1; j < balls.length; j++) {
+                    if (!balls[i].markedForDeletion && !balls[j].markedForDeletion) {
+                        if (checkCollision(balls[i], balls[j])) {
+                            resolveCollision(balls[i], balls[j]);
+                        }
+                    }
+                }
+            }
+
+            for (let i = balls.length - 1; i >= 0; i--) {
+                if (balls[i].markedForDeletion) {
+                    balls.splice(i, 1);
+                }
+            }
+
+            for (let i = 0; i < balls.length; i++) {
+                if (balls[i].y - balls[i].radius < GAME_OVER_Y && balls[i].vy === 0) {
+                    gameOver = true;
+                    break;
+                }
+            }
+
+            for (let i = 0; i < balls.length; i++) {
+                drawBall(balls[i]);
+            }
+
+            if (currentBall) {
+                drawBall(currentBall);
+            }
+        }
+
+        updateParticles();
+        drawParticles();
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    // 不再自动开始，等待用户点击
+    gameLoop();
+</script>
+</body>
+</html>
